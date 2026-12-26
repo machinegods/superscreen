@@ -377,6 +377,7 @@ function go(v) {
   clearInterval(photoTimer);
   if (v === 'photos') { showNextPhoto(); photoTimer = setInterval(showNextPhoto, 15000); }
   render();
+  armIdleCheck();
 }
 
 function render() {
@@ -397,7 +398,7 @@ function toast(msg) {
 }
 
 // ── sheets ───────────────────────────────────────────────
-function closeSheet() { $('#sheet').classList.remove('is-on'); $('#sheet').innerHTML = ''; }
+function closeSheet() { $('#sheet').classList.remove('is-on'); $('#sheet').innerHTML = ''; armIdleCheck(); }
 
 function openAdd(list) {
   const sheet = $('#sheet');
@@ -409,6 +410,7 @@ function openAdd(list) {
     <div class="chips">${usuals.map((u) => `<button class="chip" data-chip="${esc(u)}">${esc(u)}</button>`).join('')}</div>
   </div>`;
   sheet.classList.add('is-on');
+  armIdleCheck();
   const add = async (text) => {
     const res = await api('items', { method: 'POST', body: { list, text } });
     S.items = res.items;
@@ -443,6 +445,7 @@ function openEvent(id) {
       <button class="chip chip--auto" data-lane="auto">Auto</button></div>
   </div>`;
   sheet.classList.add('is-on');
+  armIdleCheck();
   sheet.onclick = async (ev) => {
     const b = ev.target.closest('[data-lane]');
     if (!b) return closeSheet();
@@ -457,8 +460,13 @@ function openEvent(id) {
 }
 
 // ── events ───────────────────────────────────────────────
-document.addEventListener('pointerdown', () => {
+function noteTouch() {
   lastTouch = Date.now();
+  armIdleCheck();
+}
+
+document.addEventListener('pointerdown', () => {
+  noteTouch();
   if (S && Date.now() - lastState > 3 * MIN) loadState(); // someone walked up: catch up on anything missed
   if ($('#night').classList.contains('is-on')) { nightPeek = Date.now() + 2 * MIN; renderNight(); }
 }, true);
@@ -541,10 +549,31 @@ async function loadItems() {
 
 function tick() {
   const idle = Date.now() - lastTouch;
-  if (view === 'today' && idle > IDLE_TO_PHOTOS && (S?.photos || []).length && !isNight()) go('photos');
-  else if (view === 'week' && idle > IDLE_TO_TODAY) go('today');
-  else if ($('#sheet').classList.contains('is-on') && idle > IDLE_TO_TODAY) closeSheet();
-  else render();
+  let moved = false;
+  // Close an overdue sheet before changing views, so it cannot sit on top of the screensaver.
+  if ($('#sheet').classList.contains('is-on') && idle > IDLE_TO_TODAY) { closeSheet(); moved = true; }
+  if (view === 'week' && idle > IDLE_TO_TODAY) { go('today'); moved = true; }
+  if (view === 'today' && idle > IDLE_TO_PHOTOS && (S?.photos || []).length && !isNight()) { go('photos'); moved = true; }
+  if (!moved) render();
+}
+
+// The idle deadline is a timer of its own, not only the 20s clock tick. Browsers pause
+// timers in a background tab, and a deploy reload starts a fresh page, so the check also
+// runs when the dashboard is shown again. Coming back to the tab is not treated as a touch.
+let idleTimer = null;
+function armIdleCheck() {
+  clearTimeout(idleTimer);
+  idleTimer = null;
+  if (!S || view === 'photos') return;
+  const limit = (view === 'week' || $('#sheet').classList.contains('is-on')) ? IDLE_TO_TODAY : IDLE_TO_PHOTOS;
+  const remain = lastTouch + limit + 1 - Date.now();
+  idleTimer = setTimeout(() => { tick(); armIdleCheck(); }, remain > 0 ? remain : 20000);
+}
+function resumeIdleCheck() {
+  if (document.visibilityState === 'hidden' || !S) return;
+  tick();
+  armIdleCheck();
+  checkVersion();
 }
 
 if (!token()) $('#setup').hidden = false;
@@ -559,4 +588,8 @@ else {
   setInterval(() => { if (!isNight() && S?.listsLive) loadItems(); }, 30000);
   setInterval(checkVersion, 2 * MIN);
   setInterval(tick, 20000);
+  armIdleCheck();
+  document.addEventListener('visibilitychange', resumeIdleCheck);
+  addEventListener('pageshow', resumeIdleCheck);
+  addEventListener('focus', resumeIdleCheck);
 }
